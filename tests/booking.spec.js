@@ -11,9 +11,9 @@ test('Черновик восстанавливается после F5, guard �
   const today = meta.today;
 
   await page.getByLabel('Дата').fill(today);
-  await page.getByLabel('Начало (час)').fill('9');
-  await page.getByLabel('Продолжительность (ч)').fill('2');
-  await page.getByLabel('Количество участников').fill('2');
+  await page.getByLabel('Начало').fill('9');
+  await page.getByLabel('Часы').fill('2');
+  await page.getByLabel('Участники').fill('2');
 
   await page.getByRole('button', {name: 'Продолжить'}).click();
   await expect(page).toHaveURL(/\/booking\/2\/3$/);
@@ -37,9 +37,9 @@ test('Конфликт 409 сохраняет черновик и возвращ
   await page.goto('/booking/2/2');
 
   await page.getByLabel('Дата').fill(weekday);
-  await page.getByLabel('Начало (час)').fill('12');
-  await page.getByLabel('Продолжительность (ч)').fill('2');
-  await page.getByLabel('Количество участников').fill('2');
+  await page.getByLabel('Начало').fill('12');
+  await page.getByLabel('Часы').fill('2');
+  await page.getByLabel('Участники').fill('2');
 
   await page.getByRole('button', {name: 'Продолжить'}).click();
   await expect(page).toHaveURL(/\/booking\/2\/3$/);
@@ -50,7 +50,7 @@ test('Конфликт 409 сохраняет черновик и возвращ
   await page.getByRole('button', {name: 'Подтвердить'}).click();
 
   await expect(page).toHaveURL(/\/booking\/2\/2$/);
-  await expect(page.getByText(/уже занято/i)).toBeVisible();
+  await expect(page.getByText('Время уже занято')).toBeVisible();
 
   const draft = await page.evaluate(() => JSON.parse(localStorage.getItem('spacebook:draft:v1')));
   expect(draft.spaceId).toBe(2);

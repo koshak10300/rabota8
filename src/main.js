@@ -36,6 +36,14 @@ const typeLabels = {
   hall: 'Конференц-зал'
 };
 
+function plural(n, one, few, many) {
+  const n10 = n % 10;
+  const n100 = n % 100;
+  if (n10 === 1 && n100 !== 11) return one;
+  if (n10 >= 2 && n10 <= 4 && (n100 < 10 || n100 >= 20)) return few;
+  return many;
+}
+
 function setTitle(t) {
   document.title = `${t} | SpaceBook`;
 }
@@ -56,17 +64,14 @@ async function getSpaces() {
   if (!spacesCache) spacesCache = await api.spaces();
   return spacesCache;
 }
-
 async function getServices() {
   if (!servicesCache) servicesCache = await api.services();
   return servicesCache;
 }
-
 async function getTariffs() {
   if (!tariffsCache) tariffsCache = await api.tariffs();
   return tariffsCache;
 }
-
 async function getMeta() {
   if (!metaCache) metaCache = await api.meta();
   return metaCache;
@@ -93,19 +98,16 @@ function showFormError(msg) {
 function showErrors(errors) {
   clearFormError();
   let first = '';
-
   for (const [field, msg] of Object.entries(errors)) {
     if (!first) first = msg;
-
     let input = document.querySelector(`[name="${field}"]`);
     if (!input && field === 'spaceId') input = document.querySelector('#space-select');
     if (input) input.setAttribute('aria-invalid', 'true');
   }
-
   showFormError(first || 'Проверьте данные');
 }
 
-function updateSummary(room, draft, services, tariffs) {
+function updateSummary(room, draft, services, tariffs, step) {
   const summary = document.querySelector('#summary');
   const totalEl = document.querySelector('#total');
   if (!summary || !totalEl) return;
@@ -114,6 +116,7 @@ function updateSummary(room, draft, services, tariffs) {
 
   const pName = document.createElement('p');
   pName.textContent = room.name;
+  pName.style.fontWeight = '600';
   summary.append(pName);
 
   const pRate = document.createElement('p');
@@ -125,32 +128,28 @@ function updateSummary(room, draft, services, tariffs) {
 
   if (price.total === null) {
     totalEl.textContent = '— ₽';
-    const note = document.createElement('p');
-    note.className = 'muted';
-    note.textContent = 'Заполните дату и время для расчёта.';
-    summary.append(note);
     return;
   }
 
-  const lines = [
-    ['Аренда', `${Math.round(price.rent)} ₽`],
-    ['Услуги', `${price.extras} ₽`],
-    ['Скидка', `−${Math.round(price.discount)} ₽`]
-  ];
-
-  for (const [k, v] of lines) {
-    const p = document.createElement('p');
-    p.textContent = `${k}: ${v}`;
-    summary.append(p);
+  if (step >= 3) {
+    const lines = [
+      ['Аренда', `${Math.round(price.rent)} ₽`],
+      ['Услуги', `${price.extras} ₽`],
+      ['Скидка', `${Math.round(price.discount)} ₽`]
+    ];
+    for (const [k, v] of lines) {
+      const p = document.createElement('p');
+      p.className = 'summary-line';
+      p.textContent = `${k}: ${v}`;
+      summary.append(p);
+    }
   }
 
   totalEl.textContent = `${price.total} ₽`;
 }
 
 function intervalText(intervals) {
-  return intervals
-    .map(b => `${b.startHour}:00–${b.startHour + b.hours}:00`)
-    .join(', ');
+  return intervals.map(b => `${b.startHour}:00–${b.startHour + b.hours}:00`).join(', ');
 }
 
 function suggestFree(intervals, tariffs, hours) {
@@ -165,27 +164,13 @@ function suggestFree(intervals, tariffs, hours) {
   return null;
 }
 
-function conflictText(conflict, tariffs) {
-  let text = conflict.message;
-
-  if (conflict.intervals && conflict.intervals.length) {
-    text += ` Занято: ${intervalText(conflict.intervals)}.`;
-    const draft = loadDraft();
-    const h = Number(draft?.hours || 1);
-    const s = suggestFree(conflict.intervals, tariffs, h);
-    if (s != null) text += ` Свободно, например: ${s}:00–${s + h}:00.`;
-  }
-
-  return text;
-}
-
 function showNetworkError(e) {
   setTitle('Ошибка');
   app.innerHTML = `
-    <section class="panel">
+    <section class="panel stack">
       <h1>Ошибка загрузки</h1>
       <p id="net-error" class="error"></p>
-      <button id="retry-net" class="secondary">Повторить</button>
+      <div><button id="retry-net" class="secondary">Повторить</button></div>
     </section>
   `;
   document.querySelector('#net-error').textContent = e?.message || 'Сетевая ошибка';
@@ -196,8 +181,6 @@ function showNetworkError(e) {
 function renderHome() {
   setTitle('Главная');
   app.innerHTML = home;
-  const notice = app.querySelector('.notice');
-  if (notice) notice.remove();
   focusApp();
 }
 
@@ -219,9 +202,8 @@ async function renderCatalog(id) {
     for (const s of spaces) {
       const el = card();
       el.querySelector('h2').textContent = s.name;
-      el.querySelector('.muted').textContent =
-        `${typeLabels[s.type] || s.type} • До ${s.capacity} чел.`;
-      el.querySelector('.price').textContent = `${s.hourlyRate} ₽ / час`;
+      el.querySelector('.muted').textContent = `До ${s.capacity} чел.`;
+      el.querySelector('.price').textContent = `${s.hourlyRate} ₽/час`;
 
       const a = el.querySelector('a');
       a.href = `/spaces/${s.id}`;
@@ -234,7 +216,6 @@ async function renderCatalog(id) {
     status.className = 'error';
     status.textContent = `Не удалось загрузить каталог: ${e.message}`;
   }
-
   focusApp();
 }
 
@@ -243,16 +224,27 @@ async function renderDetail(spaceId, id) {
   app.innerHTML = detail;
 
   try {
-    const room = await api.space(spaceId);
+    const [room, services] = await Promise.all([api.space(spaceId), getServices()]);
     if (id !== renderSeq) return;
 
     document.querySelector('#space-name').textContent = room.name;
-    document.querySelector('#space-description').textContent = room.description || '';
-    document.querySelector('#space-capacity').textContent = `До ${room.capacity} участников`;
-    document.querySelector('#space-rate').textContent = `${room.hourlyRate} ₽ / час`;
+    document.querySelector('#space-thumb').textContent = typeLabels[room.type] || 'Помещение';
+    document.querySelector('#space-meta').textContent =
+      `До ${room.capacity} ${plural(room.capacity, 'участника', 'участников', 'участников')} • Wi-Fi • розетки`;
 
-    const start = document.querySelector('#start-booking');
-    start.href = `/booking/${room.id}/1`;
+    const serviceNames = (room.services || [])
+      .map(sid => {
+        const s = services.find(x => x.id === sid);
+        return s ? s.name.toLowerCase() : sid;
+      })
+      .join(', ');
+
+    document.querySelector('#space-description').textContent = serviceNames
+      ? `Доступны: ${serviceNames}`
+      : (room.description || '');
+
+    document.querySelector('#space-rate').textContent = `${room.hourlyRate} ₽ / час`;
+    document.querySelector('#start-booking').href = `/booking/${room.id}/1`;
 
     setTitle(room.name);
   } catch (e) {
@@ -264,16 +256,15 @@ async function renderDetail(spaceId, id) {
     }
 
     app.innerHTML = `
-      <section class="panel">
+      <section class="panel stack">
         <h1>Не удалось загрузить помещение</h1>
         <p id="detail-error" class="error"></p>
-        <button id="retry-detail" class="secondary">Повторить</button>
+        <div><button id="retry-detail" class="secondary">Повторить</button></div>
       </section>
     `;
     document.querySelector('#detail-error').textContent = e.message;
     document.querySelector('#retry-detail').addEventListener('click', () => renderDetail(spaceId, ++renderSeq));
   }
-
   focusApp();
 }
 
@@ -292,7 +283,6 @@ async function renderBooking(spaceId, step, id) {
     if (id !== renderSeq) return;
 
     const metaFull = {...meta, tariffs};
-
     let draft = loadDraft();
 
     if (!draft || draft.spaceId !== Number(spaceId)) {
@@ -323,15 +313,17 @@ async function renderBooking(spaceId, step, id) {
     if (step === 1) {
       stepContent.innerHTML = step1;
       const select = document.querySelector('#space-select');
+      const capNote = document.querySelector('#space-capacity-note');
 
       for (const s of spaces) {
         const opt = document.createElement('option');
         opt.value = String(s.id);
-        opt.textContent = `${s.name} — ${s.hourlyRate} ₽/ч, до ${s.capacity}`;
+        opt.textContent = s.name;
         select.append(opt);
       }
 
       select.value = String(draft.spaceId);
+      capNote.textContent = `Вместимость: ${room.capacity} ${plural(room.capacity, 'человек', 'человека', 'человек')}`;
 
       select.addEventListener('change', () => {
         const newId = Number(select.value);
@@ -339,9 +331,7 @@ async function renderBooking(spaceId, step, id) {
         if (!newRoom) return;
 
         draft.spaceId = newId;
-        draft.serviceIds = (draft.serviceIds || [])
-          .filter(sid => newRoom.services.includes(sid));
-
+        draft.serviceIds = (draft.serviceIds || []).filter(sid => newRoom.services.includes(sid));
         saveDraft(draft);
         navigate(`/booking/${newId}/1`, {replace: true});
       });
@@ -360,33 +350,53 @@ async function renderBooking(spaceId, step, id) {
       hours.value = draft.hours ?? '';
       people.value = draft.people ?? '';
 
+      if (lastConflict && lastConflict.spaceId === Number(spaceId)) {
+        const box = document.createElement('div');
+        box.className = 'conflict-box';
+        box.setAttribute('role', 'alert');
+
+        const strong = document.createElement('strong');
+        strong.textContent = 'Время уже занято';
+        const p1 = document.createElement('p');
+        p1.textContent = 'Выберите другой интервал';
+        box.append(strong, p1);
+
+        if (lastConflict.intervals && lastConflict.intervals.length) {
+          const p2 = document.createElement('p');
+          p2.className = 'muted';
+          p2.textContent = `Занято: ${intervalText(lastConflict.intervals)}`;
+          box.append(p2);
+
+          const h = Number(draft.hours || 1);
+          const s = suggestFree(lastConflict.intervals, tariffs, h);
+          if (s != null) {
+            const p3 = document.createElement('p');
+            p3.className = 'muted';
+            p3.textContent = `Свободно, например: ${s}:00–${s + h}:00`;
+            box.append(p3);
+          }
+        }
+
+        stepContent.prepend(box);
+      }
+
       stepContent.querySelectorAll('input[name]').forEach(inp => {
         inp.addEventListener('input', () => {
           const name = inp.name;
           let val = inp.value;
-
           if (['startHour', 'hours', 'people'].includes(name)) {
             val = val === '' ? '' : Number(val);
           }
-
           draft[name] = val;
           saveDraft(draft);
-          updateSummary(room, draft, services, tariffs);
+          updateSummary(room, draft, services, tariffs, step);
           clearFormError();
 
-          const notice = stepContent.querySelector('.notice');
-          if (notice) notice.remove();
+          const box = stepContent.querySelector('.conflict-box');
+          if (box) box.remove();
           lastConflict = null;
         });
       });
-
-      if (lastConflict && lastConflict.spaceId === Number(spaceId)) {
-        const notice = document.createElement('div');
-        notice.className = 'notice';
-        notice.setAttribute('role', 'status');
-        notice.textContent = conflictText(lastConflict, tariffs);
-        stepContent.prepend(notice);
-      }
     }
 
     if (step === 3) {
@@ -416,10 +426,9 @@ async function renderBooking(spaceId, step, id) {
           const ids = new Set(draft.serviceIds || []);
           if (input.checked) ids.add(s.id);
           else ids.delete(s.id);
-
           draft.serviceIds = [...ids];
           saveDraft(draft);
-          updateSummary(room, draft, services, tariffs);
+          updateSummary(room, draft, services, tariffs, step);
           clearFormError();
         });
 
@@ -436,30 +445,43 @@ async function renderBooking(spaceId, step, id) {
       const review = document.querySelector('#review');
       review.textContent = '';
 
-      const serviceNames = (draft.serviceIds || [])
+      const roomLine = document.createElement('p');
+      roomLine.style.fontWeight = '600';
+      roomLine.textContent = room.name;
+      review.append(roomLine);
+
+      const dateLine = document.createElement('p');
+      dateLine.textContent = `Дата: ${draft.date || '—'}`;
+      review.append(dateLine);
+
+      const timeLine = document.createElement('p');
+      const people = Number(draft.people);
+      timeLine.textContent =
+        `${draft.startHour}:00–${Number(draft.startHour) + Number(draft.hours)}:00 • ${people} ${plural(people, 'участник', 'участника', 'участников')}`;
+      review.append(timeLine);
+
+      const selected = (draft.serviceIds || [])
         .map(sid => services.find(s => s.id === sid))
-        .filter(Boolean)
-        .map(s => `${s.name} (${s.price} ₽)`)
-        .join(', ') || 'нет';
+        .filter(Boolean);
 
-      const rows = [
-        ['Помещение', room.name],
-        ['Дата', draft.date || '—'],
-        ['Время', `${draft.startHour}:00–${Number(draft.startHour) + Number(draft.hours)}:00`],
-        ['Участники', String(draft.people)],
-        ['Услуги', serviceNames]
-      ];
-
-      for (const [k, v] of rows) {
+      if (selected.length) {
+        for (const s of selected) {
+          const p = document.createElement('p');
+          p.className = 'muted';
+          p.textContent = `${s.name} • ${s.price} ₽`;
+          review.append(p);
+        }
+      } else {
         const p = document.createElement('p');
-        p.textContent = `${k}: ${v}`;
+        p.className = 'muted';
+        p.textContent = 'Без дополнительных услуг';
         review.append(p);
       }
     }
 
     if (nextBtn) nextBtn.textContent = step === 4 ? 'Подтвердить' : 'Продолжить';
 
-    updateSummary(room, draft, services, tariffs);
+    updateSummary(room, draft, services, tariffs, step);
 
     prevBtn.addEventListener('click', () => {
       if (step > 1) navigate(`/booking/${spaceId}/${step - 1}`);
@@ -477,24 +499,20 @@ async function renderBooking(spaceId, step, id) {
     form.addEventListener('submit', async e => {
       e.preventDefault();
       clearFormError();
-
       if (bookingRequestInFlight) return;
 
       if (step < 4) {
         const res = validateStep(step, draft, room, metaFull);
-
         if (!res.valid) {
           showErrors(res.errors);
           return;
         }
-
         saveDraft(draft);
         navigate(`/booking/${spaceId}/${step + 1}`);
         return;
       }
 
       const res = validateStep(4, draft, room, metaFull);
-
       if (!res.valid) {
         showErrors(res.errors);
         const firstStep = firstIncompleteStep(draft, room, metaFull);
@@ -503,10 +521,8 @@ async function renderBooking(spaceId, step, id) {
       }
 
       bookingRequestInFlight = true;
-
       const btn = document.querySelector('#next-step');
       const original = btn ? btn.textContent : 'Подтвердить';
-
       if (btn) {
         btn.disabled = true;
         btn.textContent = 'Отправка...';
@@ -528,21 +544,15 @@ async function renderBooking(spaceId, step, id) {
       } catch (err) {
         if (err.status === 409) {
           let intervals = [];
-
           try {
-            intervals = await api.bookings({
-              spaceId: draft.spaceId,
-              date: draft.date
-            });
+            intervals = await api.bookings({spaceId: draft.spaceId, date: draft.date});
           } catch {}
-
           lastConflict = {
             spaceId: draft.spaceId,
             date: draft.date,
             message: err.message,
             intervals
           };
-
           navigate(`/booking/${spaceId}/2`, {replace: true});
         } else if (err.status === 422) {
           lastConflict = {
@@ -551,7 +561,6 @@ async function renderBooking(spaceId, step, id) {
             message: err.message,
             intervals: []
           };
-
           const target = /услуг/i.test(err.message) ? 3 : 2;
           navigate(`/booking/${spaceId}/${target}`, {replace: true});
         } else {
@@ -559,7 +568,6 @@ async function renderBooking(spaceId, step, id) {
         }
       } finally {
         bookingRequestInFlight = false;
-
         const b = document.querySelector('#next-step');
         if (b) {
           b.disabled = false;
@@ -569,12 +577,8 @@ async function renderBooking(spaceId, step, id) {
     });
   } catch (e) {
     if (id !== renderSeq) return;
-
-    if (e.status === 404) {
-      showNotFound('Помещение не найдено');
-    } else {
-      showNetworkError(e);
-    }
+    if (e.status === 404) showNotFound('Помещение не найдено');
+    else showNetworkError(e);
   }
 }
 
@@ -592,7 +596,6 @@ async function renderConfirmation(bookingId, id) {
     try {
       room = await api.space(b.spaceId);
     } catch {}
-
     if (id !== renderSeq) return;
 
     const services = await getServices().catch(() => []);
@@ -604,30 +607,27 @@ async function renderConfirmation(bookingId, id) {
       .map(s => `${s.name} (${s.price} ₽)`)
       .join(', ') || 'нет';
 
-    const rows = [
-      ['Номер', b.id],
-      ['Помещение', room ? room.name : `ID ${b.spaceId}`],
-      ['Дата', b.date],
-      ['Время', `${b.startHour}:00–${b.startHour + b.hours}:00`],
-      ['Участники', b.people],
-      ['Услуги', svc],
-      ['Итого', `${b.total} ₽`]
-    ];
-
     box.textContent = '';
-    for (const [k, v] of rows) {
-      const p = document.createElement('p');
-      p.textContent = `${k}: ${v}`;
-      box.append(p);
-    }
+
+    const title = document.createElement('p');
+    title.className = 'result-title';
+    title.textContent = `Бронь № ${b.id} • ${b.total} ₽`;
+    box.append(title);
+
+    const meta = document.createElement('p');
+    meta.className = 'muted';
+    meta.textContent =
+      `${room ? room.name : 'Помещение ' + b.spaceId} • ${b.date} • ${b.startHour}:00–${b.startHour + b.hours}:00`;
+    box.append(meta);
+
+    const extra = document.createElement('p');
+    extra.className = 'muted small';
+    extra.textContent = `Участники: ${b.people} • Услуги: ${svc}`;
+    box.append(extra);
   } catch (e) {
     if (id !== renderSeq) return;
-
-    if (e.status === 404) {
-      showNotFound('Бронирование не найдено');
-    } else {
-      box.textContent = `Не удалось загрузить бронирование: ${e.message}`;
-    }
+    if (e.status === 404) showNotFound('Бронирование не найдено');
+    else box.textContent = `Не удалось загрузить бронирование: ${e.message}`;
   }
 }
 
@@ -638,12 +638,7 @@ async function renderHistory(id) {
   const list = document.querySelector('#bookings-list');
 
   try {
-    const [bookings, spaces, services] = await Promise.all([
-      api.bookings(),
-      getSpaces(),
-      getServices()
-    ]);
-
+    const [bookings, spaces] = await Promise.all([api.bookings(), getSpaces()]);
     if (id !== renderSeq) return;
 
     const mine = bookings.filter(b => b.seed === false);
@@ -658,32 +653,33 @@ async function renderHistory(id) {
     }
 
     for (const b of mine) {
-      const art = document.createElement('article');
-      art.className = 'space-card stack';
-
       const room = spaces.find(s => s.id === b.spaceId);
 
+      const art = document.createElement('article');
+      art.className = 'history-card';
+
       const h = document.createElement('h2');
-      h.textContent = room ? room.name : `Помещение ${b.spaceId}`;
+      h.textContent = `${room ? room.name : 'Помещение ' + b.spaceId} • № ${b.id}`;
 
-      const p1 = document.createElement('p');
-      p1.textContent = `${b.date} • ${b.startHour}:00–${b.startHour + b.hours}:00`;
+      const p = document.createElement('p');
+      p.className = 'meta';
+      p.textContent = `${b.date} • ${b.startHour}:00–${b.startHour + b.hours}:00 • ${b.total} ₽`;
 
-      const p2 = document.createElement('p');
-      p2.className = 'muted';
-      p2.textContent = `Участники: ${b.people}`;
+      const row = document.createElement('div');
+      row.className = 'footer-row';
 
-      const p3 = document.createElement('p');
-      p3.className = 'price';
-      p3.textContent = `${b.total} ₽`;
+      const created = document.createElement('span');
+      created.className = 'muted small';
+      created.textContent = 'Создано';
 
       const a = document.createElement('a');
-      a.className = 'button secondary';
+      a.className = 'button secondary small-btn';
       a.href = `/confirmation/${b.id}`;
       a.dataset.route = '';
       a.textContent = 'Открыть';
 
-      art.append(h, p1, p2, p3, a);
+      row.append(created, a);
+      art.append(h, p, row);
       list.append(art);
     }
   } catch (e) {
@@ -701,7 +697,6 @@ async function renderPath(path) {
     renderHome();
     return;
   }
-
   if (route.name === 'notFound') {
     if (id !== renderSeq) return;
     showNotFound();
